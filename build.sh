@@ -127,5 +127,5 @@ if [ "$1" = "--deploy" ]; then
   mkdir -p "$DL_DIR"
   cp "$BUILD/daimeng-installer.apk" "$DL_DIR/daimeng-installer.apk"
   echo "已部署到 $DL_DIR/daimeng-installer.apk"
-  echo "下载地址：https://wyy.owo.lat/dl/daimeng-installer.apk"
+  echo "下载地址：https://www.yixiaodian.top/dl/daimeng-installer.apk"
 fi

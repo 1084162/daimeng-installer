@@ -14,12 +14,24 @@
 
 ## 服务端
 
-- 卡密验证：`POST https://wyy.owo.lat/wx/activate`（`{card_key, device_id}`），成功返回租约，内含 `card_expires_at`（0 = 永久）。
+- 卡密验证：`POST https://www.yixiaodian.top/wx/activate`（`{card_key, device_id}`），成功返回租约，内含 `card_expires_at`（0 = 永久）。
 - 下载地址（网站后端固定域名托管，`/dl/` 路由）：
-  - 安装器：`https://wyy.owo.lat/dl/daimeng-installer.apk`
-  - 安全版：`https://wyy.owo.lat/dl/daimeng-wechat-8.0.79-safe.apk`
-  - 全功能版：`https://wyy.owo.lat/dl/daimeng-wechat-8.0.79-full.apk`
+  - 安装器：`https://www.yixiaodian.top/dl/daimeng-installer.apk`
+  - 安全版：`https://www.yixiaodian.top/dl/daimeng-wechat-8.0.79-safe.apk`
+  - 全功能版：`https://www.yixiaodian.top/dl/daimeng-wechat-8.0.79-full.apk`
 - 两个微信包由另一条构建线产出，放到网站目录 `downloads/netease/web/dl/` 即可上线，安装器不用改。
+
+## 更新机制（v1.1 起）
+
+安装器启动进入主界面后，会在后台读服务端的 `version.json`（`https://www.yixiaodian.top/dl/version.json`，文件在网站目录 `downloads/netease/web/dl/`）：
+
+- **安装器自更新**：`installer_version_code` 大于当前版本时，主界面顶部出现“安装器有新版本”提示卡，点“立即更新”直接下载新安装器并安装（同一把签名，原地升级，不用重新输卡密）。
+- **微信包新版本提示**：买家下载过某个版本后，服务端换了新版（`safe_version` / `full_version` 变了），对应卡片上出现“有新版本”；点下载即下新版。
+- **上线时间**：两个微信包的卡片上显示“上线时间：yyyy年MM月dd日 HH:mm”，取自 `safe_released_at` / `full_released_at`（unix 秒时间戳；为 0 时不显示）。
+- **敬请期待（v1.3 起）**：读到 `version.json` 后，安装器会对两个微信包的 APK 地址各做一次 Range 探查（只取第 0 个字节）。某版本在 `version.json` 里没字段、或探查不到文件（404、没网），对应卡片的下载按钮就变成置灰的“敬请期待”，点不了，不会让顾客点到一半才报错。`version.json` 本身拉不到时不改按钮状态（静默逻辑不变）；下载时如果文件已下线，仍会显示“该版本即将上线，敬请期待”。
+- 查不到版本信息（没网、服务端没文件）时不提示、不打扰。
+
+发新版时改 `version.json` 即可（格式见网站目录 `web/dl/README.txt`）；发新版安装器时还要把 `AndroidManifest.xml` 里的 `versionCode` +1、`versionName` 改掉。
 
 ## 用户守则（安装器内全文）
 

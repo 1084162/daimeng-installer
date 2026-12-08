@@ -59,8 +59,11 @@ import java.util.UUID;
  */
 public class MainActivity extends Activity {
 
-    private static final String BASE_URL = "https://wyy.owo.lat";
+    private static final String BASE_URL = "https://www.yixiaodian.top";
     private static final String ACTIVATE_URL = BASE_URL + "/wx/activate";
+    private static final String VALIDATE_URL = BASE_URL + "/wx/validate";
+    private static final String VERSION_URL = BASE_URL + "/dl/version.json";
+    private static final String INSTALLER_URL = BASE_URL + "/dl/daimeng-installer.apk";
     private static final String SAFE_URL = BASE_URL + "/dl/daimeng-wechat-8.0.79-safe.apk";
     private static final String FULL_URL = BASE_URL + "/dl/daimeng-wechat-8.0.79-full.apk";
     private static final String AUTHOR_URL = "https://111.bito.li/";
@@ -70,6 +73,8 @@ public class MainActivity extends Activity {
     private static final String KEY_PRODUCT = "card_product";
     private static final String KEY_EXPIRES = "card_expires_at";
     private static final String KEY_DEVICE = "device_id";
+    private static final String KEY_SAFE_VER = "safe_version";
+    private static final String KEY_FULL_VER = "full_version";
 
     private static final int REQ_UNKNOWN_SOURCES = 1001;
 
@@ -94,6 +99,22 @@ public class MainActivity extends Activity {
     private FrameLayout root;
     private File pendingInstallFile;
 
+    // 服务端版本信息（version.json），启动后后台拉取
+    private String serverSafeVer;
+    private String serverFullVer;
+    private long serverSafeReleasedAt;
+    private long serverFullReleasedAt;
+    private TextView safeBadge;
+    private TextView safeReleased;
+    private TextView fullBadge;
+    private TextView fullReleased;
+    private LinearLayout updateBox;
+    private TextView updateDesc;
+    private Button updateBtn;
+    private TextView updateProgress;
+    private Button safeDlBtn;
+    private Button fullDlBtn;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -106,6 +127,7 @@ public class MainActivity extends Activity {
         if (card != null && !card.isEmpty()) {
             showMain(card, prefs.getString(KEY_PRODUCT, ""),
                     prefs.getLong(KEY_EXPIRES, 0));
+            revalidateSavedCard();
         } else {
             showVerify();
         }
@@ -540,6 +562,191 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    // ---------- 检查更新：安装器自更新 + 两个微信包的新版本与上线时间 ----------
+    private int currentVersionCode() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private void checkForUpdates() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(VERSION_URL).openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(20000);
+                    conn.connect();
+                    if (conn.getResponseCode() != 200) return;
+                    String resp = readAll(conn.getInputStream());
+                    JSONObject json = new JSONObject(resp);
+                    final int instCode = json.optInt("installer_version_code", 0);
+                    final String instName = json.optString("installer_version_name", "");
+                    final String instDesc = json.optString("installer_desc", "");
+                    final long instReleasedAt = json.optLong("installer_released_at", 0);
+                    serverSafeVer = json.optString("safe_version", "");
+                    serverFullVer = json.optString("full_version", "");
+                    serverSafeReleasedAt = json.optLong("safe_released_at", 0);
+                    serverFullReleasedAt = json.optLong("full_released_at", 0);
+                    // 敬请期待兜底：version.json 有版本号还不够，还要确认 APK 文件真能拿到。
+                    // 版本号缺失直接判为未上线；有版本号就对 APK 地址做一次 Range 探查
+                    //（200/206 才算能下，404 或探查失败都算未上线）。
+                    // 注意：version.json 本身拉不到时不会走到这里，两张卡保持原样。
+                    final boolean safeAvailable = serverSafeVer != null
+                            && !serverSafeVer.isEmpty() && probeUrl(SAFE_URL);
+                    final boolean fullAvailable = serverFullVer != null
+                            && !serverFullVer.isEmpty() && probeUrl(FULL_URL);
+                    final SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                    final String downloadedSafe = prefs.getString(KEY_SAFE_VER, null);
+                    final String downloadedFull = prefs.getString(KEY_FULL_VER, null);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (safeDlBtn != null) setCardAvailable(safeDlBtn, safeAvailable);
+                            if (fullDlBtn != null) setCardAvailable(fullDlBtn, fullAvailable);
+                            if (instCode > currentVersionCode() && updateBox != null) {
+                                String desc = "最新版本 v" + instName;
+                                if (instReleasedAt > 0) {
+                                    desc += "，上线时间：" + formatExpiry(instReleasedAt);
+                                }
+                                if (!instDesc.isEmpty()) desc += "\n" + instDesc;
+                                updateDesc.setText(desc);
+                                updateBox.setVisibility(View.VISIBLE);
+                            }
+                            if (safeBadge != null && downloadedSafe != null
+                                    && !downloadedSafe.isEmpty()
+                                    && serverSafeVer != null && !serverSafeVer.isEmpty()
+                                    && !downloadedSafe.equals(serverSafeVer)) {
+                                safeBadge.setVisibility(View.VISIBLE);
+                            }
+                            if (fullBadge != null && downloadedFull != null
+                                    && !downloadedFull.isEmpty()
+                                    && serverFullVer != null && !serverFullVer.isEmpty()
+                                    && !downloadedFull.equals(serverFullVer)) {
+                                fullBadge.setVisibility(View.VISIBLE);
+                            }
+                            if (safeReleased != null && serverSafeReleasedAt > 0) {
+                                safeReleased.setText("上线时间：" + formatExpiry(serverSafeReleasedAt));
+                                safeReleased.setVisibility(View.VISIBLE);
+                            }
+                            if (fullReleased != null && serverFullReleasedAt > 0) {
+                                fullReleased.setText("上线时间：" + formatExpiry(serverFullReleasedAt));
+                                fullReleased.setVisibility(View.VISIBLE);
+                            }
+                        }
+                    });
+                } catch (Exception ignored) {
+                    // 查不到版本信息就不提示，不打扰用户
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        }).start();
+    }
+
+    // 对 APK 地址做一次 Range 探查（只取第 0 个字节）：200/206 说明文件真在，
+    // 404 或任何异常都说明拿不到。服务端 /dl/ 支持 Range，HEAD 不一定支持，所以用 Range。
+    private boolean probeUrl(String url) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Range", "bytes=0-0");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.connect();
+            int status = conn.getResponseCode();
+            return status == 200 || status == 206;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    // 敬请期待兜底：能下就恢复粉色“下载安装”，未上线就置灰显示“敬请期待”，点不了。
+    // 只在 UI 线程里调。
+    private void setCardAvailable(Button btn, boolean available) {
+        if (btn == null) return;
+        GradientDrawable d = new GradientDrawable();
+        d.setCornerRadius(dp(12));
+        if (available) {
+            btn.setEnabled(true);
+            btn.setText("下载安装");
+            d.setColor(COLOR_PRIMARY);
+        } else {
+            btn.setEnabled(false);
+            btn.setText("敬请期待");
+            d.setColor(0xFFBDBDBD);
+        }
+        btn.setBackground(d);
+        btn.setTextColor(Color.WHITE);
+    }
+
+    // ---------- 启动时后台复核已保存的卡密 ----------
+    // 已登录时直接进主界面（不挡用户）；后台悄悄问一次服务器：
+    // 卡还有效就刷新本地到期时间；明确过期/作废/换了设备就清掉本地卡密、退回登录页。
+    // 没网时不处理，离线也能照常进。
+    private void revalidateSavedCard() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection conn = null;
+                try {
+                    URL url = new URL(VALIDATE_URL);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(20000);
+                    conn.setDoOutput(true);
+                    JSONObject body = new JSONObject();
+                    body.put("device_id", getInstallerDeviceId());
+                    OutputStream os = conn.getOutputStream();
+                    os.write(body.toString().getBytes("UTF-8"));
+                    os.flush();
+                    os.close();
+                    int status = conn.getResponseCode();
+                    InputStream is = (status >= 200 && status < 300)
+                            ? conn.getInputStream() : conn.getErrorStream();
+                    String resp = readAll(is);
+                    JSONObject json = new JSONObject(resp);
+                    if (json.optBoolean("ok", false) && json.optBoolean("valid", false)) {
+                        long expiresAt = json.optLong("card_expires_at", 0);
+                        String product = json.optString("product", "");
+                        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                        SharedPreferences.Editor e = prefs.edit();
+                        if (expiresAt > 0) e.putLong(KEY_EXPIRES, expiresAt);
+                        if (product != null && !product.isEmpty()) e.putString(KEY_PRODUCT, product);
+                        e.apply();
+                        return;
+                    }
+                    final String err = json.optString("error", "");
+                    if ("not_bound".equals(err) || "card_expired".equals(err)
+                            || "card_revoked".equals(err) || "device_mismatch".equals(err)) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                                prefs.edit().remove(KEY_CARD).remove(KEY_PRODUCT).remove(KEY_EXPIRES).apply();
+                                Toast.makeText(MainActivity.this, errorMessage(err), Toast.LENGTH_LONG).show();
+                                showVerify();
+                            }
+                        });
+                    }
+                } catch (Exception ignored) {
+                    // 离线/网络失败：保持已登录，不打扰用户
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        }).start();
+    }
+
     private String readAll(InputStream is) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
@@ -551,6 +758,7 @@ public class MainActivity extends Activity {
     private String errorMessage(String error) {
         if ("card_not_found".equals(error)) return "卡密不存在，请检查是否输错";
         if ("invalid_code".equals(error)) return "卡密格式不正确，应为 WX-XXXX-XXXX-XXXX";
+        if ("not_bound".equals(error)) return "该设备未绑定卡密，请重新验证";
         if ("invalid_device".equals(error)) return "设备信息无效，请重试";
         if ("device_mismatch".equals(error)) return "该卡密已绑定其他手机，如需换机请联系客服解绑";
         if ("card_expired".equals(error)) return "该卡密已过期";
@@ -617,10 +825,49 @@ public class MainActivity extends Activity {
         stLp.topMargin = dp(12);
         layout.addView(status, stLp);
 
+        // 安装器自更新提示区（有新版时才显示）
+        updateBox = new LinearLayout(this);
+        updateBox.setOrientation(LinearLayout.VERTICAL);
+        updateBox.setBackground(cardBg());
+        updateBox.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams uLp = matchWrap();
+        uLp.topMargin = dp(16);
+        updateBox.setLayoutParams(uLp);
+        updateBox.setVisibility(View.GONE);
+        TextView uTitle = titleView("安装器有新版本", 18);
+        uTitle.setGravity(Gravity.LEFT);
+        uTitle.setTextColor(COLOR_PRIMARY_DARK);
+        updateBox.addView(uTitle, matchWrap());
+        updateDesc = bodyView("");
+        LinearLayout.LayoutParams udLp = matchWrap();
+        udLp.topMargin = dp(8);
+        updateBox.addView(updateDesc, udLp);
+        updateProgress = bodyView("");
+        updateProgress.setTextColor(COLOR_MUTED);
+        updateProgress.setGravity(Gravity.CENTER);
+        updateProgress.setVisibility(View.GONE);
+        LinearLayout.LayoutParams upLp = matchWrap();
+        upLp.topMargin = dp(8);
+        updateBox.addView(updateProgress, upLp);
+        updateBtn = pinkButton("立即更新");
+        updateBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                updateBtn.setEnabled(false);
+                updateProgress.setVisibility(View.VISIBLE);
+                updateProgress.setText("正在下载…");
+                downloadApk(INSTALLER_URL, "daimeng-installer.apk", updateBtn, updateProgress, null);
+            }
+        });
+        LinearLayout.LayoutParams ubLp = matchWrap();
+        ubLp.topMargin = dp(12);
+        updateBox.addView(updateBtn, ubLp);
+        layout.addView(updateBox);
+
         layout.addView(downloadCard("安全版", SAFE_DESC, SAFE_URL,
-                "daimeng-wechat-8.0.79-safe.apk"));
+                "daimeng-wechat-8.0.79-safe.apk", KEY_SAFE_VER, true));
         layout.addView(downloadCard("全功能版", FULL_DESC, FULL_URL,
-                "daimeng-wechat-8.0.79-full.apk"));
+                "daimeng-wechat-8.0.79-full.apk", KEY_FULL_VER, false));
 
         TextView tip = bodyView("安装前请先备份聊天记录，再卸载原版微信，否则聊天记录会丢失。");
         tip.setGravity(Gravity.CENTER);
@@ -669,10 +916,12 @@ public class MainActivity extends Activity {
 
         root.removeAllViews();
         root.addView(scroll);
+        checkForUpdates();
     }
 
     private LinearLayout downloadCard(String title, String desc, final String url,
-                                      final String fileName) {
+                                      final String fileName, final String versionKey,
+                                      final boolean isSafe) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(cardBg());
@@ -691,6 +940,29 @@ public class MainActivity extends Activity {
         dLp.topMargin = dp(8);
         card.addView(d, dLp);
 
+        final TextView badge = bodyView("有新版本");
+        badge.setTextColor(COLOR_PRIMARY);
+        badge.setGravity(Gravity.LEFT);
+        badge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams badgeLp = matchWrap();
+        badgeLp.topMargin = dp(6);
+        card.addView(badge, badgeLp);
+
+        final TextView released = bodyView("");
+        released.setTextColor(COLOR_MUTED);
+        released.setGravity(Gravity.LEFT);
+        released.setVisibility(View.GONE);
+        LinearLayout.LayoutParams rLp = matchWrap();
+        rLp.topMargin = dp(4);
+        card.addView(released, rLp);
+        if (isSafe) {
+            safeBadge = badge;
+            safeReleased = released;
+        } else {
+            fullBadge = badge;
+            fullReleased = released;
+        }
+
         final TextView progressText = bodyView("");
         progressText.setTextColor(COLOR_MUTED);
         progressText.setGravity(Gravity.CENTER);
@@ -700,13 +972,18 @@ public class MainActivity extends Activity {
         card.addView(progressText, pLp);
 
         final Button dlBtn = pinkButton("下载安装");
+        if (isSafe) {
+            safeDlBtn = dlBtn;
+        } else {
+            fullDlBtn = dlBtn;
+        }
         dlBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dlBtn.setEnabled(false);
                 progressText.setVisibility(View.VISIBLE);
                 progressText.setText("正在下载…");
-                downloadApk(url, fileName, dlBtn, progressText);
+                downloadApk(url, fileName, dlBtn, progressText, versionKey);
             }
         });
         LinearLayout.LayoutParams bLp = matchWrap();
@@ -717,67 +994,147 @@ public class MainActivity extends Activity {
 
     // ---------- 下载与安装 ----------
 
+    // 下载支持断点续传 + 自动重试：300MB 大包走隧道中途一断就得从头下，
+    // 永远下不完；保留已下部分、按 Range 续传，5 次重试都失败才报下载失败。
     private void downloadApk(final String url, final String fileName,
-                             final Button btn, final TextView progressText) {
+                             final Button btn, final TextView progressText,
+                             final String versionKey) {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                HttpURLConnection conn = null;
-                try {
-                    conn = (HttpURLConnection) new URL(url).openConnection();
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(60000);
-                    conn.connect();
-                    int status = conn.getResponseCode();
-                    if (status == 404) {
-                        postProgress(progressText, btn, "该版本即将上线，敬请期待", true);
+                File dir = new File(getExternalFilesDir(null), "apk");
+                if (!dir.exists()) dir.mkdirs();
+                File outFile = new File(dir, fileName);
+                long done = outFile.exists() ? outFile.length() : 0;
+                final int maxAttempts = 5;
+                for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                    HttpURLConnection conn = null;
+                    InputStream is = null;
+                    FileOutputStream fos = null;
+                    try {
+                        conn = (HttpURLConnection) new URL(url).openConnection();
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(60000);
+                        if (done > 0) {
+                            conn.setRequestProperty("Range", "bytes=" + done + "-");
+                        }
+                        conn.connect();
+                        int status = conn.getResponseCode();
+                        if (status == 404) {
+                            postProgress(progressText, btn, "该版本即将上线，敬请期待", true);
+                            return;
+                        }
+                        if (status != 200 && status != 206) {
+                            postProgress(progressText, btn, "下载失败（" + status + "），请重试", true);
+                            return;
+                        }
+                        long total;
+                        if (status == 206) {
+                            total = parseTotalFromContentRange(conn.getHeaderField("Content-Range"));
+                            if (total <= 0) total = done + conn.getContentLengthLong();
+                            if (total <= done) {
+                                // 服务器文件变小或已下完，删了重下
+                                done = 0;
+                                outFile.delete();
+                                continue;
+                            }
+                        } else {
+                            // 服务器不支持断点续传，从头下
+                            total = conn.getContentLengthLong();
+                            if (done > 0) {
+                                done = 0;
+                                outFile.delete();
+                            }
+                        }
+                        if (total > 0 && done >= total) {
+                            finishDownload(outFile, btn, progressText, versionKey);
+                            return;
+                        }
+                        is = conn.getInputStream();
+                        fos = new FileOutputStream(outFile, done > 0);
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = is.read(buf)) > 0) {
+                            fos.write(buf, 0, n);
+                            done += n;
+                            if (total > 0) {
+                                final int pct = (int) (done * 100 / total);
+                                runOnUiThread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        progressText.setText("下载中 " + pct + "%");
+                                    }
+                                });
+                            }
+                        }
+                        fos.flush();
+                        if (total > 0 && outFile.length() != total) {
+                            throw new java.io.IOException("incomplete: " + outFile.length() + "/" + total);
+                        }
+                        finishDownload(outFile, btn, progressText, versionKey);
                         return;
-                    }
-                    if (status != 200 && status != 206) {
-                        postProgress(progressText, btn, "下载失败（" + status + "），请重试", true);
-                        return;
-                    }
-                    long total = conn.getContentLengthLong();
-                    File dir = new File(getExternalFilesDir(null), "apk");
-                    if (!dir.exists()) dir.mkdirs();
-                    File outFile = new File(dir, fileName);
-                    InputStream is = conn.getInputStream();
-                    FileOutputStream fos = new FileOutputStream(outFile);
-                    byte[] buf = new byte[65536];
-                    int n;
-                    long done = 0;
-                    while ((n = is.read(buf)) > 0) {
-                        fos.write(buf, 0, n);
-                        done += n;
-                        if (total > 0) {
-                            final int pct = (int) (done * 100 / total);
+                    } catch (Exception e) {
+                        if (attempt < maxAttempts) {
+                            final int a = attempt;
                             runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    progressText.setText("下载中 " + pct + "%");
+                                    progressText.setText("网络中断，正在续传（第 " + a + " 次）…");
                                 }
                             });
+                            try {
+                                Thread.sleep(2000);
+                            } catch (InterruptedException ignored) {
+                            }
+                            continue;
                         }
+                        postProgress(progressText, btn, "下载失败，请检查网络后重试", true);
+                        return;
+                    } finally {
+                        try {
+                            if (fos != null) fos.close();
+                        } catch (Exception ignored) {
+                        }
+                        try {
+                            if (is != null) is.close();
+                        } catch (Exception ignored) {
+                        }
+                        if (conn != null) conn.disconnect();
                     }
-                    fos.flush();
-                    fos.close();
-                    is.close();
-                    final File apk = outFile;
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            progressText.setText("下载完成，正在安装…");
-                            btn.setEnabled(true);
-                            installApk(apk);
-                        }
-                    });
-                } catch (Exception e) {
-                    postProgress(progressText, btn, "下载失败，请检查网络后重试", true);
-                } finally {
-                    if (conn != null) conn.disconnect();
                 }
             }
         }).start();
+    }
+
+    // Content-Range 形如 "bytes 12345-67890/309054424"，取斜杠后的文件总数
+    private long parseTotalFromContentRange(String contentRange) {
+        if (contentRange == null) return -1;
+        int slash = contentRange.lastIndexOf('/');
+        if (slash < 0) return -1;
+        try {
+            return Long.parseLong(contentRange.substring(slash + 1).trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private void finishDownload(final File apk, final Button btn, final TextView progressText,
+                                final String versionKey) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                progressText.setText("下载完成，正在安装…");
+                btn.setEnabled(true);
+                if (versionKey != null) {
+                    String ver = KEY_SAFE_VER.equals(versionKey) ? serverSafeVer : serverFullVer;
+                    if (ver != null && !ver.isEmpty()) {
+                        getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                .edit().putString(versionKey, ver).apply();
+                    }
+                }
+                installApk(apk);
+            }
+        });
     }
 
     private void postProgress(final TextView progressText, final Button btn,
